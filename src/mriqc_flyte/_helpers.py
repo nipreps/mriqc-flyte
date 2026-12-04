@@ -31,15 +31,46 @@ from flyte.io import File
 from nipype.interfaces.base.traits_extension import isdefined
 
 
+def mriqc_loggers() -> None:
+    """Give MRIQC's ``config.loggers`` the nipype loggers that its interfaces log through.
+
+    These loggers are set by ``mriqc.config.logging.init()``, which is never called in this port
+    because ``init`` reconfigures the logging handlers for the entire process,
+    so every time this function is called, the logging configuration would be reset.
+
+    Without this, a warning fails with ``AttributeError: 'NoneType' object has
+    no attribute 'warning'``.
+    """
+    from mriqc import config
+    from nipype import logging as nipype_logging
+
+    for name in ("workflow", "interface", "utils"):
+        if getattr(config.loggers, name) is None:
+            setattr(config.loggers, name, nipype_logging.getLogger(f"nipype.{name}"))
+
+
 def run_interface(interface, cwd, **inputs) -> dict:
     """Run a nipype interface in the folder ``cwd`` and return its defined outputs.
 
     Only pass defined values to the interface. ``None`` values are ignored.
+
+    The resource monitor is off for every run: if nipype's config turns it on, each run
+    starts a thread that polls the process. Observability in Flyte is implemented differently
+    and nipype's "artisanal" monitor will just consume resources for nothing.
+
+    nipype changes the current directory of the whole process while the interface runs.
+    In local mode, all tasks share that process, so never call this from two threads at
+    once (for example through ``asyncio.to_thread``): see the primer, section 6.
     """
 
     for name, value in inputs.items():
         if value is not None:
             setattr(interface.inputs, name, value)
+
+    if type(interface).__module__.startswith("mriqc"):
+        mriqc_loggers()
+
+    interface.resource_monitor = False
 
     result = interface.run(cwd=str(cwd))
 
