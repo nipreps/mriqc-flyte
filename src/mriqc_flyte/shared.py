@@ -21,3 +21,91 @@
 #     https://www.nipreps.org/community/licensing/
 #
 """Tasks used by several workflows (skull-stripping)"""
+
+import tempfile
+from pathlib import Path
+
+from flyte.io import File
+from nipype.interfaces.ants import N4BiasFieldCorrection
+
+from mriqc_flyte._helpers import localize, new_workdir, run_interface, upload
+from mriqc_flyte.env import anat_env
+
+
+def clip_intensity_impl(in_file: str, cwd: str | Path) -> str:
+    """Clip the extreme intensities of the image (MRIQC's ``pre_clip``).
+
+    Clips the image between the 10th and 99.9th percentiles of its positive voxels,
+    computed on a median-filtered copy so that isolated bright voxels do not move the thresholds
+    (issue #13)
+    """
+    from niworkflows.interfaces.nibabel import IntensityClip
+
+    outputs = run_interface(IntensityClip(p_min=10, p_max=99.9), cwd=cwd, in_file=in_file)
+
+    return outputs["out_file"]
+
+
+@anat_env.task
+async def clip_intensity(in_file: File) -> File:
+    """Clip the conformed image, first of the skull-stripping steps."""
+    (in_path,) = await localize(in_file)
+    cwd = new_workdir(tempfile.gettempdir(), "clip_intensity")
+    out_path = clip_intensity_impl(in_path, cwd)
+    return await upload(out_path)
+
+
+def n4_pre_impl(in_file: str, nthreads: int, cwd: str | Path) -> str:
+    """Run the first N4 bias-field correction (MRIQC's ``pre_n4`` node).
+
+    Takes:
+    - `in_file` (input file)
+    - `nthreads` (number of threads this runs on)
+
+    In the current workflow, receives clipped image (from `clip_intensity`),
+    applies N4 and `SynthStrip` uses the output.
+    """
+    outputs = run_interface(
+        N4BiasFieldCorrection(
+            dimension=3,
+            num_threads=nthreads,
+            rescale_intensities=True,
+            copy_header=True,
+        ),
+        cwd,
+        input_image=in_file,
+    )
+    return outputs["output_image"]
+
+
+@anat_env.task
+async def n4_pre(in_file: File, nthreads: int) -> File:
+    """Correct the bias field of the clipped image, before SynthStrip."""
+    (in_path,) = await localize(in_file)
+    cwd = new_workdir(tempfile.gettempdir(), "pre_n4")
+    out_path = n4_pre_impl(in_path, nthreads, cwd)
+    return await upload(out_path)
+
+
+def synthstrip_impl(in_file: str, model: str, nthreads: int, cwd: str | Path) -> str:
+    """Run SynthStrip on the bias-corrected image and return the brain mask.
+
+    The interface reads its model path from mriqc.config when it is imported,
+    fails when `FREESURFER_HOME` is not set. Model path must be passed explicitly.
+    """
+    # Imported here: MRIQC's module reads mriqc.config to find the default model
+    from mriqc.interfaces.synthstrip import SynthStrip
+
+    outputs = run_interface(
+        SynthStrip(model=model, num_threads=nthreads), cwd=cwd, in_file=in_file
+    )
+    return outputs["out_mask"]
+
+
+@anat_env.task
+async def synthstrip(in_file: File, model: str, nthreads: int) -> File:
+    """SynthStrip brain extraction"""
+    (in_path,) = await localize(in_file)
+    cwd = new_workdir(tempfile.gettempdir(), "synthstrip")
+    out_path = synthstrip_impl(in_path, model=model, nthreads=nthreads, cwd=cwd)
+    return await upload(out_path)
