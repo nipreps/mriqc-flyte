@@ -53,7 +53,7 @@ from mriqc_flyte.models import (
     SkullStrip,
 )
 from mriqc_flyte.settings import AnatSettings
-from mriqc_flyte.shared import estimate_fwhm
+from mriqc_flyte.shared import estimate_fwhm, skullstrip
 
 
 def conform_impl(in_file: str, cwd: str | Path) -> str:
@@ -687,3 +687,63 @@ async def compute_iqms(
         dsname=settings.dsname,
         debug=settings.debug,
     )
+
+
+@anat_env.task
+async def anat_qc(anat: AnatInput, settings: AnatSettings) -> IQMFiles:
+    """Take one scan to its IQM files (MRIQC's ``anat_qc_workflow``, without the report and
+    upload nodes).
+
+    The steps form a chain: ``conform``, ``skullstrip``, ``spatial_normalization`` and
+    ``head_mask``, then ``air_masks`` and ``segment_tissues``, gathered because neither needs
+    the other, then ``compute_iqms``. Three steps take their seed from the settings: the
+    registration, the noise that ``head_mask`` adds, and Atropos. ``settings.random_seed``
+    seeds all three, as MRIQC's ``--random-seed`` does: with the baseline's settings (seed 42,
+    one thread), the files are the baseline's. Without a seed, the IQMs can change from run to
+    run.
+    """
+    conformed = await conform(anat.in_file)
+
+    skull = await skullstrip(
+        in_file=conformed,
+        model=settings.synthstrip_model,
+        nthreads=settings.omp_nthreads,
+    )
+
+    norm = await spatial_normalization(
+        corrected=skull.corrected,
+        mask=skull.mask,
+        modality=anat.modality,
+        settings=settings,
+    )
+
+    hmask = await head_mask(
+        corrected=skull.corrected,
+        mask=skull.mask,
+        tpms=norm.tpms,
+        seed=settings.numpy_seed,  # needs numpy seed
+    )
+
+    airmask, bts = await asyncio.gather(
+        air_masks(conformed=conformed, head_mask=hmask.head_mask, fwd_xfm=norm.xfm.fwd_xfm),
+        segment_tissues(
+            denoised=hmask.denoised,
+            mask=skull.mask,
+            tpms=norm.tpms,
+            nthreads=settings.omp_nthreads,
+            seeded=settings.random_seed is not None,
+        ),
+    )
+
+    iqmswf = await compute_iqms(
+        anat=anat,
+        conformed=conformed,
+        skull=skull,
+        head_mask=hmask.head_mask,
+        air=airmask,
+        seg=bts,
+        tpms=norm.tpms,
+        settings=settings,
+    )
+
+    return iqmswf
