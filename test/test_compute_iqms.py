@@ -90,6 +90,7 @@ def test_compute_iqms(baseline_settings):
 
 
 def test_compute_iqms_wiring(tmp_path, monkeypatch):
+    """Which file goes where, with the five child tasks replaced, so CI runs it."""
     from mriqc_flyte import anat
 
     calls = {}
@@ -147,7 +148,9 @@ def test_compute_iqms_wiring(tmp_path, monkeypatch):
     )
     seg = Segmentation(segm=file("segm.nii.gz"), pvms=[file(f"pvm{i}.nii.gz") for i in range(3)])
     tpms = [file(f"tpm{i}.nii.gz") for i in range(3)]
-    settings = AnatSettings(synthstrip_model="model.pt")
+    # Not the defaults: a value hard-coded in the task, or a setting passed to the wrong
+    # argument, then fails the test
+    settings = AnatSettings(synthstrip_model="model.pt", dsname="ds000030", debug=True)
 
     output = flyte.run(
         compute_iqms,
@@ -169,8 +172,7 @@ def test_compute_iqms_wiring(tmp_path, monkeypatch):
 
     assert calls["harmonize"]["in_file"].path == str(tmp_path / "corrected.nii.gz")
     assert calls["harmonize"]["brain_mask"].path == str(tmp_path / "mask.nii.gz")
-    for i, pvm in enumerate(calls["harmonize"]["seg"].pvms):
-        assert pvm.path == str(tmp_path / f"pvm{i}.nii.gz")
+    assert [p.path for p in calls["harmonize"]["seg"].pvms] == [p.path for p in seg.pvms]
 
     assert calls["measures"]["conformed"].path == str(tmp_path / "conformed.nii.gz")
     assert calls["measures"]["harmonized"].path == str(tmp_path / "harmonized.nii.gz")
@@ -180,10 +182,8 @@ def test_compute_iqms_wiring(tmp_path, monkeypatch):
     assert calls["measures"]["air_masks"].art.path == str(tmp_path / "art.nii.gz")
     assert calls["measures"]["air_masks"].rot.path == str(tmp_path / "rot.nii.gz")
     assert calls["measures"]["segmentation"].segm.path == str(tmp_path / "segm.nii.gz")
-    for i, pvm in enumerate(calls["measures"]["segmentation"].pvms):
-        assert pvm.path == str(tmp_path / f"pvm{i}.nii.gz")
-    for i, tpm in enumerate(calls["measures"]["tpms"]):
-        assert tpm.path == str(tmp_path / f"tpm{i}.nii.gz")
+    assert [p.path for p in calls["measures"]["segmentation"].pvms] == [p.path for p in seg.pvms]
+    assert [t.path for t in calls["measures"]["tpms"]] == [t.path for t in tpms]
 
     assert calls["measures"]["fwhm"] == [1.2, 5.2, 6.7, 4.0]
 
