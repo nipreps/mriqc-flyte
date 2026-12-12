@@ -191,3 +191,9 @@ class Reportlet:
     """SVG relative path to /work/reportlets directory"""
     svg: File
     """SVG report"""
+
+
+@dataclass(frozen=True)
+class AnatQC:
+    iqms: File
+    reportlets: list[Reportlet]
