@@ -22,6 +22,7 @@
 #
 """sMRI tasks and the anat_qc parent task"""
 
+import asyncio
 import shutil
 import tempfile
 import typing
@@ -49,8 +50,10 @@ from mriqc_flyte.models import (
     Normalization,
     Registration,
     Segmentation,
+    SkullStrip,
 )
 from mriqc_flyte.settings import AnatSettings
+from mriqc_flyte.shared import estimate_fwhm
 
 
 def conform_impl(in_file: str, cwd: str | Path) -> str:
@@ -636,3 +639,51 @@ async def structural_measures(
     paths = dict(zip(files, await localize(*files.values()), strict=True))
     cwd = new_workdir(tempfile.gettempdir(), "structural_measures")
     return structural_measures_impl(**paths, fwhm=fwhm, cwd=cwd)
+
+
+@anat_env.task
+async def compute_iqms(
+    anat: AnatInput,
+    conformed: File,
+    skull: SkullStrip,
+    head_mask: File,
+    air: AirMasks,
+    seg: Segmentation,
+    tpms: list[File],
+    settings: AnatSettings,
+) -> IQMFiles:
+    """Compute the IQMs and write the IQM files (MRIQC's ``ComputeIQMs`` sub-workflow).
+
+    ``estimate_fwhm``, ``compute_qi2`` and ``harmonize`` need only the task's inputs, so they
+    are gathered. ``structural_measures`` needs the FWHM and the harmonized image, and
+    ``write_iqms`` the IQMs and QI2, so they run after them.
+
+    On a cluster, each gathered task runs in its own container. In local mode, all tasks share
+    one thread, and each of these three blocks it until its program returns, so they run one
+    after the other (primer, section 6). That also keeps nipype's change of working directory
+    to one task at a time.
+    """
+    fwhm, qi2, harmonized = await asyncio.gather(
+        estimate_fwhm(in_file=conformed, mask=skull.mask),
+        compute_qi2(in_file=conformed, hat_mask=air.hat),
+        harmonize(in_file=skull.corrected, seg=seg, brain_mask=skull.mask),
+    )
+    iqms = await structural_measures(
+        conformed=conformed,
+        harmonized=harmonized,
+        bias=skull.bias,
+        head_mask=head_mask,
+        air_masks=air,
+        segmentation=seg,
+        tpms=tpms,
+        fwhm=fwhm,
+    )
+    return await write_iqms(
+        anat=anat,
+        iqms=iqms,
+        qi2=qi2.qi2,
+        air_mask=air.air,
+        rot_mask=air.rot,
+        dsname=settings.dsname,
+        debug=settings.debug,
+    )
