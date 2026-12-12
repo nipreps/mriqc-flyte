@@ -23,16 +23,16 @@
 """Tests for the functions in the main.py file"""
 
 import json
-import os
 from pathlib import Path
 
 import flyte
 import nibabel as nb
 import numpy as np
 import pytest
+from flyte.io import File
 
-from mriqc_flyte.main import collect_inputs, main
-from mriqc_flyte.models import anat_input_from_path
+from mriqc_flyte.main import collect_inputs, iqm_relpaths, main
+from mriqc_flyte.models import IQMFiles, anat_input_from_path
 
 RELPATH = "sub-50137/anat/sub-50137_T1w.nii.gz"
 # What MRIQC takes from the dataset below, in the order collect_inputs() returns it
