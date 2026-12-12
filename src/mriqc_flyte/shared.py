@@ -30,7 +30,7 @@ from nipype.interfaces.ants import N4BiasFieldCorrection
 
 from mriqc_flyte._helpers import localize, new_workdir, run_interface, upload
 from mriqc_flyte.env import anat_env
-from mriqc_flyte.models import SkullStrip
+from mriqc_flyte.models import Reportlet, SkullStrip
 
 
 def n4_post_impl(in_file: str, mask: str, nthreads: int, cwd: str | Path) -> dict[str, str]:
@@ -203,3 +203,44 @@ def plot_mosaic_impl(
         view=view,
     )
     return outputs["out_file"]
+
+
+def reportlet_impl(in_file, bids_relpath, desc, cwd, entities=None) -> str:
+    from mriqc.interfaces import DerivativesDataSink
+
+    reportlets_path = Path(cwd) / "reportlets"
+
+    output = run_interface(
+        DerivativesDataSink(
+            base_directory=str(reportlets_path),
+            desc=desc,
+            datatype="figures",
+            allowed_entities=tuple(entities or {}),
+        ),
+        cwd=cwd,
+        in_file=in_file,
+        source_file=bids_relpath,
+        **(entities or {}),
+    )
+
+    return str(Path(output["out_file"]).relative_to(reportlets_path))
+
+
+@anat_env.task
+async def write_reportlet(
+    svg: File, bids_relpath: str, desc: str, entities: dict[str, str] | None = None
+) -> Reportlet:
+    """
+    Writes svg reportlet to /work/reportlets/{bids_relpath}
+    """
+    (svg_path,) = await localize(svg)
+
+    output = reportlet_impl(
+        in_file=svg_path,
+        bids_relpath=bids_relpath,
+        desc=desc,
+        cwd="/work",
+        **(entities or {}),
+    )
+
+    return Reportlet(relpath=output, svg=svg)

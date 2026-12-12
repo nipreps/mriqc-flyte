@@ -183,3 +183,11 @@ class Mosaics:
     """Plot mosaic shows the brain, cropped to the bounding box of the brain mask"""
     background: File
     """Plot mosaic that stretches the contrast so that noise and artefacts become visible"""
+
+
+@dataclass(frozen=True)
+class Reportlet:
+    relpath: str
+    """SVG relative path to /work/reportlets directory"""
+    svg: File
+    """SVG report"""
