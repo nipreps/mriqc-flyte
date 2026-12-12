@@ -173,3 +173,11 @@ class Normalization:
     """The outputs of the registration to the template (``register``)"""
     tpms: list[File]
     """Tissue probability maps (``project_tpms``)"""
+
+
+@dataclass(frozen=True)
+class Reportlet:
+    relpath: str
+    """SVG relative path to /work/reportlets directory"""
+    svg: File
+    """SVG report"""
